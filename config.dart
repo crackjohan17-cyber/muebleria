@@ -1,2 +1,2 @@
-const supabaseUrl = 'PEGA_AQUI_TU_URL';
-const supabaseKey = 'PEGA_AQUI_TU_CLAVE_PUBLICA';
+const supabaseUrl = 'https://qztvluvbkebnbtftlvea.supabase.co';
+const supabaseKey = 'sb_publishable_RqsH_jsQCXXmc5pJyZXb1A_pn6vUfxt';
