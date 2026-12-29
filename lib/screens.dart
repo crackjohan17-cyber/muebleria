@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
+import 'sales.dart';
 
 const wood = Color(0xFF7A4B27), ink = Color(0xFF241A14), beige = Color(0xFFF4EDE2);
 const red = Color(0xFFB3261E), green = Color(0xFF2E6B34), grey = Color(0xFF555555);
@@ -73,7 +74,7 @@ class _ShellState extends State<Shell> {
 
   Future<void> load() async {
     try {
-      final rows = await db.from('stock').select().order('name');
+      final rows = await db.from('stock').select().order('name', ascending: true);
       if (!mounted) return;
       setState(() {
         items = List<Item>.from(rows);
@@ -102,9 +103,9 @@ class _ShellState extends State<Shell> {
     final pages = [
       Home(items, go),
       AddScreen(items, load),
-      const Center(child: Text('Disponible en la etapa 2')),
-      const Center(child: Text('Disponible en la etapa 2')),
-      StockScreen(items),
+      SellScreen(items, load),
+      const ProfitScreen(),
+      StockScreen(items, load),
     ];
     return Scaffold(
       appBar: AppBar(title: Text(titles[tab]), backgroundColor: ink, foregroundColor: Colors.white),
@@ -149,6 +150,7 @@ class Home extends StatelessWidget {
         fact('Muebles disponibles', items.fold(0, (s, e) => s + (e['units'] as int)), ink),
         fact('Con stock bajo', items.where((e) => e['units'] == 1).length, red),
         fact('Agotados', items.where((e) => e['units'] == 0).length, grey),
+        const Summary(),
         big(Icons.add_box, 'Agregar muebles', 1),
         big(Icons.sell, 'Registrar una venta', 2),
         big(Icons.payments, 'Consultar ganancias', 3),
@@ -289,13 +291,44 @@ class _AddState extends State<AddScreen> {
 
 class StockScreen extends StatefulWidget {
   final List<Item> items;
-  const StockScreen(this.items, {super.key});
+  final Future<void> Function() reload;
+  const StockScreen(this.items, this.reload, {super.key});
   @override
   State<StockScreen> createState() => _StockState();
 }
 
 class _StockState extends State<StockScreen> {
   String query = '';
+
+  Future<void> remove(Item item) async {
+    try {
+      final lot = await db
+          .from('lots')
+          .select()
+          .eq('product_id', item['id'])
+          .isFilter('deleted_at', null)
+          .order('created_at', ascending: false)
+          .limit(1)
+          .single();
+      if (!mounted) return;
+      if (lot['remaining'] != lot['quantity']) {
+        say(context, 'Ya se vendieron unidades de esa compra. Anula primero la venta.');
+        return;
+      }
+      if (!await confirm(
+          context,
+          '${item['name']}\nBorrar lo último que agregaste:\n'
+          'Unidades: ${lot['quantity']}\nCosto de cada una: ${usd(lot['unit_cost'])}',
+          'Borrar')) {
+        return;
+      }
+      await db.rpc('delete_lot', params: {'p_lot': lot['id']});
+      await widget.reload();
+      if (mounted) say(context, 'Borrado.');
+    } catch (_) {
+      if (mounted) say(context, 'No se pudo borrar.');
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -324,6 +357,10 @@ class _StockState extends State<StockScreen> {
               child: ListTile(
                 leading: Icon(units == 1 ? Icons.warning : Icons.chair, color: color),
                 title: Text(list[i]['name']),
+                trailing: IconButton(
+                    icon: const Icon(Icons.delete),
+                    tooltip: 'Borrar',
+                    onPressed: () => remove(list[i])),
                 subtitle: Text('Unidades: $units. $label',
                     style: TextStyle(color: color, fontWeight: FontWeight.bold)),
               ),
