@@ -116,7 +116,8 @@ class SellForm extends StatefulWidget {
 }
 
 class _FormState extends State<SellForm> {
-  final request = const Uuid().v4();
+  String request = const Uuid().v4();
+  DateTime saleDay = today();
   late final prices =
       List.generate(widget.item['units'] as int, (_) => TextEditingController());
   int qty = 1;
@@ -138,6 +139,9 @@ class _FormState extends State<SellForm> {
           .select('remaining,unit_cost')
           .eq('product_id', widget.item['id'])
           .gt('remaining', 0)
+          .isFilter('deleted_at', null)
+          .lte('purchase_date', iso(saleDay))
+          .order('purchase_date', ascending: true)
           .order('created_at', ascending: true)
           .order('id', ascending: true);
       var left = qty;
@@ -147,16 +151,24 @@ class _FormState extends State<SellForm> {
         cost += n * (l['unit_cost'] as num);
         left -= n;
       }
+      if (left > 0) {
+        if (mounted) {
+          say(context,
+            'No hay suficientes unidades disponibles para esa fecha.');
+        }
+        return;
+      }
       final sum = values.fold<double>(0, (s, v) => s + v!);
       if (!mounted) return;
       if (!await confirm(
           context,
-          '${widget.item['name']}\nUnidades: $qty\nVenta: ${usd(sum)}\n'
+          '${widget.item['name']}\nFecha: ${displayDate(saleDay)}\nUnidades: $qty\nVenta: ${usd(sum)}\n'
           'Costo: ${usd(cost)}\nGanancia: ${usd(sum - cost)}',
           'CONFIRMAR VENTA')) {
         return;
       }
-      await db.rpc('sell', params: {
+      await db.rpc('sell_dated', params: {
+        'p_day': iso(saleDay),
         'p_request': request,
         'p_product': widget.item['id'],
         'p_prices': values
@@ -175,6 +187,16 @@ class _FormState extends State<SellForm> {
   Widget build(BuildContext context) => Scaffold(
       appBar: AppBar(title: Text(widget.item['name'])),
       body: ListView(padding: const EdgeInsets.all(16), children: [
+        MovementDate(
+          label: 'Fecha de venta',
+          value: saleDay,
+          enabled: !busy,
+          onChanged: (d) => setState(() {
+            saleDay = d;
+            request = const Uuid().v4();
+          }),
+        ),
+        const SizedBox(height: 20),
         const Text('¿Cuántas unidades vendiste?'),
         Row(mainAxisAlignment: MainAxisAlignment.center, children: [
           IconButton.filled(

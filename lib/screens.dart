@@ -105,7 +105,7 @@ class _ShellState extends State<Shell> {
       AddScreen(items, load),
       SellScreen(items, load),
       const ProfitScreen(),
-      StockScreen(items, load),
+      InventoryCenter(items, load),
     ];
     return Scaffold(
       appBar: AppBar(title: Text(titles[tab]), backgroundColor: ink, foregroundColor: Colors.white),
@@ -170,6 +170,7 @@ class _AddState extends State<AddScreen> {
   final name = TextEditingController(), cost = TextEditingController(), qty = TextEditingController();
   bool existing = false, busy = false;
   String? pickedId, requestId;
+  DateTime purchaseDay = today();
 
   String norm(String s) => s.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
 
@@ -205,10 +206,11 @@ class _AddState extends State<AddScreen> {
       }
       final label = existing ? picked!['name'] : n;
       if (!await ask('¿Guardar?',
-          '$label\nCantidad: $q\nCosto por unidad: \$${c.toStringAsFixed(2)}', 'Guardar')) {
+          '$label\nCantidad: $q\nCosto por unidad: \$${c.toStringAsFixed(2)}\nFecha: ${displayDate(purchaseDay)}', 'Guardar')) {
         return;
       }
-      await db.rpc('add_stock', params: {
+      await db.rpc('add_stock_dated', params: {
+        'p_day': iso(purchaseDay),
         'p_request': requestId ??= const Uuid().v4(),
         'p_qty': q,
         'p_cost': c,
@@ -216,6 +218,7 @@ class _AddState extends State<AddScreen> {
         'p_product': existing ? pickedId : null,
       });
       requestId = pickedId = null;
+      purchaseDay = today();
       name.clear();
       cost.clear();
       qty.clear();
@@ -284,6 +287,16 @@ class _AddState extends State<AddScreen> {
           field(name, 'Nombre del mueble'),
         field(cost, 'Costo de compra por unidad (\$)', money: true),
         field(qty, 'Cantidad', number: true),
+        const SizedBox(height: 16),
+        MovementDate(
+          label: 'Fecha de compra',
+          value: purchaseDay,
+          enabled: !busy,
+          onChanged: (d) => setState(() {
+            purchaseDay = d;
+            requestId = null;
+          }),
+        ),
         const SizedBox(height: 24),
         FilledButton(onPressed: busy ? null : save, child: const Text('GUARDAR MUEBLE')),
       ]);
@@ -368,6 +381,480 @@ class _StockState extends State<StockScreen> {
           },
         ),
       ),
+    ]);
+  }
+}
+
+String displayDate(DateTime d) =>
+    iso(d).split('-').reversed.join('/');
+
+class MovementDate extends StatelessWidget {
+  final String label;
+  final DateTime value;
+  final bool enabled;
+  final ValueChanged<DateTime> onChanged;
+
+  const MovementDate({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.onChanged,
+    this.enabled = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      color: Colors.white,
+      child: ListTile(
+        enabled: enabled,
+        leading: const Icon(
+          Icons.calendar_month,
+          color: wood,
+          size: 32,
+        ),
+        title: Text(label),
+        subtitle: Text(
+          displayDate(value),
+          style: const TextStyle(
+            fontSize: 20,
+            color: wood,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        trailing: const Icon(Icons.edit_calendar),
+        onTap: !enabled ? null : () async {
+          final d = await showDatePicker(
+            context: context,
+            initialDate: value,
+            firstDate: DateTime(2000),
+            lastDate: today(),
+            currentDate: today(),
+            helpText: 'Selecciona la fecha',
+            cancelText: 'Cancelar',
+            confirmText: 'Aceptar',
+          );
+          if (d != null && context.mounted) {
+            onChanged(DateTime.utc(d.year,d.month,d.day));
+          }
+        },
+      ),
+    );
+  }
+}
+
+class InventoryCenter extends StatefulWidget {
+  final List<Item> items;
+  final Future<void> Function() reload;
+
+  const InventoryCenter(
+    this.items,
+    this.reload, {
+    super.key,
+  });
+
+  @override
+  State<InventoryCenter> createState() =>
+      _InventoryCenterState();
+}
+
+class _InventoryCenterState extends State<InventoryCenter> {
+  int section = 0;
+  DateTime? selectedDay;
+  String query = '';
+
+  final searchController = TextEditingController();
+
+  Future<List<Item>>? data;
+
+  @override
+  void dispose() {
+    searchController.dispose();
+    super.dispose();
+  }
+
+  Future<List<Item>> loadHistory(
+    int mode,
+    DateTime? day,
+  ) async {
+    final all = <Item>[];
+    var offset = 0;
+
+    while (true) {
+      var q = db.from('inventory_history').select();
+
+      if (mode == 1) {
+        q = q.eq('kind','Compra');
+      }
+
+      if (mode == 2) {
+        q = q.eq('kind','Venta');
+      }
+
+      if (day != null) {
+        q = q.eq('day',iso(day));
+      }
+
+      final rows = await q
+          .order('day',ascending: false)
+          .order('created_at',ascending: false)
+          .order('movement_id',ascending: false)
+          .range(offset,offset + 249);
+
+      if (rows.isEmpty) break;
+
+      all.addAll(List<Item>.from(rows));
+      offset += rows.length;
+    }
+
+    return all;
+  }
+
+  void refreshHistory() {
+    setState(() {
+      data = loadHistory(section,selectedDay);
+    });
+  }
+
+  void chooseSection(int i) {
+    setState(() {
+      section = i;
+      if (i != 0) {
+        data = loadHistory(i,selectedDay);
+      }
+    });
+  }
+
+  Future<void> pickDate() async {
+    final d = await showDatePicker(
+      context: context,
+      initialDate: selectedDay ?? today(),
+      currentDate: today(),
+      firstDate: DateTime(2000),
+      lastDate: today(),
+      helpText: 'Ver movimientos del día',
+      cancelText: 'Cancelar',
+      confirmText: 'Ver movimientos',
+    );
+
+    if (d == null || !mounted) return;
+
+    setState(() {
+      selectedDay = DateTime.utc(d.year,d.month,d.day);
+      data = loadHistory(section,selectedDay);
+    });
+  }
+
+  Widget amountCard(
+    String title,
+    String value,
+    Color color,
+    IconData icon,
+  ) {
+    return Card(
+      color: color.withAlpha(19),
+      elevation: 0,
+      child: ListTile(
+        leading: Icon(icon,color: color),
+        title: Text(title),
+        subtitle: Text(
+          value,
+          style: TextStyle(
+            color: color,
+            fontWeight: FontWeight.bold,
+            fontSize: 23,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget movement(Item e) {
+    final purchase = e['kind'] == 'Compra';
+    final color = purchase ? green : red;
+
+    return Card(
+      color: Colors.white,
+      margin: const EdgeInsets.symmetric(
+        horizontal: 4,
+        vertical: 5,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(15),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              CircleAvatar(
+                backgroundColor: color.withAlpha(22),
+                child: Icon(
+                  purchase
+                      ? Icons.add_shopping_cart
+                      : Icons.sell,
+                  color: color,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  e['name'].toString(),
+                  style: const TextStyle(
+                    fontSize: 21,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ]),
+            const SizedBox(height: 10),
+            Text(
+              purchase ? 'COMPRA' : 'VENTA',
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text('Cantidad: ${e['units']}'),
+            if (purchase)
+              Text(
+                'Costo unitario: ${usd(
+                  (e['amount'] as num) / (e['units'] as num)
+                )}',
+              ),
+            if (!purchase) ...[
+              Text('Costo: ${usd(e['cost'])}'),
+              Text(
+                'Ganancia: ${usd(e['profit'])}',
+                style: TextStyle(
+                  color: (e['profit'] as num) >= 0
+                      ? green
+                      : red,
+                ),
+              ),
+            ],
+            const Divider(),
+            Text(
+              'Total: ${usd(e['amount'])}',
+              style: const TextStyle(
+                fontSize: 21,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget history() {
+    return FutureBuilder<List<Item>>(
+      future: data,
+      builder: (context,snapshot) {
+        if (snapshot.connectionState !=
+            ConnectionState.done) {
+          return const Center(
+            child: CircularProgressIndicator(),
+          );
+        }
+
+        if (snapshot.hasError) {
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('No se pudo cargar el historial.'),
+                TextButton(
+                  onPressed: refreshHistory,
+                  child: const Text('Reintentar'),
+                ),
+              ],
+            ),
+          );
+        }
+
+        final rows = (snapshot.data ?? <Item>[])
+            .where((e) => e['name']
+                .toString()
+                .toLowerCase()
+                .contains(query.trim().toLowerCase()))
+            .toList();
+
+        final buys = rows
+            .where((e) => e['kind'] == 'Compra')
+            .toList();
+
+        final sells = rows
+            .where((e) => e['kind'] == 'Venta')
+            .toList();
+
+        return RefreshIndicator(
+          onRefresh: () async {
+            refreshHistory();
+            try {
+              await data;
+            } catch (_) {}
+          },
+          child: ListView.builder(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(12,4,12,24),
+            itemCount: rows.length + 1,
+            itemBuilder: (context,i) {
+              if (i == 0) {
+                return Column(
+                  crossAxisAlignment:
+                      CrossAxisAlignment.stretch,
+                  children: [
+                    if (section != 2)
+                      amountCard(
+                        'Compras · ${total(buys,'units')} unidades',
+                        usd(total(buys,'amount')),
+                        green,
+                        Icons.shopping_cart,
+                      ),
+                    if (section != 1) ...[
+                      amountCard(
+                        'Ventas · ${total(sells,'units')} unidades',
+                        usd(total(sells,'amount')),
+                        red,
+                        Icons.sell,
+                      ),
+                      amountCard(
+                        'Ganancia bruta',
+                        usd(total(sells,'profit')),
+                        wood,
+                        Icons.payments,
+                      ),
+                    ],
+                    if (rows.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Text(
+                          'No hay movimientos para esta selección.',
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                  ],
+                );
+              }
+
+              final index = i - 1;
+              final e = rows[index];
+
+              final newDay = index == 0 ||
+                  e['day'] != rows[index-1]['day'];
+
+              return Column(
+                crossAxisAlignment:
+                    CrossAxisAlignment.stretch,
+                children: [
+                  if (newDay)
+                    Container(
+                      margin: const EdgeInsets.only(
+                        top: 15,
+                        bottom: 5,
+                      ),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: ink,
+                        borderRadius:
+                            BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        displayDate(
+                          DateTime.parse(e['day'].toString()),
+                        ),
+                        style: const TextStyle(
+                          fontSize: 18,
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  movement(e),
+                ],
+              );
+            },
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const labels = [
+      'Stock actual',
+      'Compras',
+      'Ventas',
+      'Movimientos',
+    ];
+
+    return Column(children: [
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.all(10),
+        child: Row(children: [
+          for (var i = 0; i < labels.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                label: Text(labels[i]),
+                selected: section == i,
+                onSelected: (_) => chooseSection(i),
+              ),
+            ),
+        ]),
+      ),
+
+      if (section == 0)
+        Expanded(
+          child: StockScreen(widget.items,widget.reload),
+        )
+      else ...[
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 12,
+          ),
+          child: TextField(
+            controller: searchController,
+            onChanged: (v) => setState(() => query = v),
+            decoration: const InputDecoration(
+              prefixIcon: Icon(Icons.search),
+              labelText: 'Buscar mueble',
+            ),
+          ),
+        ),
+
+        Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 8,
+          children: [
+            TextButton.icon(
+              onPressed: pickDate,
+              icon: const Icon(Icons.calendar_month),
+              label: Text(
+                selectedDay == null
+                    ? 'Ver por fecha'
+                    : displayDate(selectedDay!),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: () {
+                setState(() {
+                  selectedDay = null;
+                  query = '';
+                  searchController.clear();
+                  data = loadHistory(section,null);
+                });
+              },
+              icon: const Icon(Icons.list_alt),
+              label: const Text('Ver todos'),
+            ),
+          ],
+        ),
+
+        Expanded(child: history()),
+      ],
     ]);
   }
 }
